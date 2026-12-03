@@ -10,7 +10,17 @@ import streamlit as st
 
 from core.faults import FAULT_PROFILES, FaultType, FieldAction
 from core.models import PathKind, PowerSource, Site
-from core.params import ACCESS_PARAMS, BACKHAUL_PARAMS, RAIN_PARAM, ChoiceSpec, ParamSpec
+from core.params import (
+    ACCESS_ADVANCED,
+    ACCESS_CHOICES,
+    ACCESS_PRIMARY,
+    BACKHAUL_ADVANCED,
+    BACKHAUL_CHOICES,
+    BACKHAUL_PRIMARY,
+    RAIN_PARAM,
+    ChoiceSpec,
+    ParamSpec,
+)
 from core.state_manager import ActionOffer, SandboxError, StateManager
 from ui import charts
 from ui.compat import plotly_chart, stretch_button_kwargs
@@ -31,7 +41,6 @@ from ui.rack_visualizer import render_site_rack
 from .field_theory import render_guide
 
 SITE_SESSION_KEY = "dept1_site_id"
-
 STATUS_TONE = {"UP": "ok", "DEGRADED": "warn", "DOWN": "bad"}
 
 
@@ -97,14 +106,23 @@ def _choice(sm: StateManager, site: Site, kind: PathKind, spec: ChoiceSpec) -> N
         format_func=spec.labels.get,
         on_change=_on_param, args=(sm, site.id, kind, spec.name, key),
     )
-
-
-def _control_group(sm: StateManager, site: Site, kind: PathKind, specs: tuple) -> None:
-    for spec in specs:
-        if isinstance(spec, ChoiceSpec):
-            _choice(sm, site, kind, spec)
-        else:
+def _control_group(
+    sm: StateManager,
+    site: Site,
+    kind: PathKind,
+    primary: tuple[ParamSpec, ...],
+    choices: tuple[ChoiceSpec, ...],
+    advanced: tuple[ParamSpec, ...],
+) -> None:
+    for spec in primary:
+        _slider(sm, site, kind, spec)
+    for spec in choices:
+        _choice(sm, site, kind, spec)
+    with st.expander("Advanced hardware & path parameters"):
+        for spec in advanced:
             _slider(sm, site, kind, spec)
+
+
 def _fault_controls(sm: StateManager, site: Site) -> None:
     panel_title("Fault simulation")
     for fault, profile in FAULT_PROFILES.items():
@@ -144,9 +162,9 @@ def _field_actions(sm: StateManager, site: Site) -> None:
 def _controls(sm: StateManager, site: Site) -> None:
     access_tab, bh_tab = st.tabs(["Access antenna", "Microwave backhaul"])
     with access_tab:
-        _control_group(sm, site, PathKind.ACCESS, ACCESS_PARAMS)
+        _control_group(sm, site, PathKind.ACCESS, ACCESS_PRIMARY, ACCESS_CHOICES, ACCESS_ADVANCED)
     with bh_tab:
-        _control_group(sm, site, PathKind.BACKHAUL, BACKHAUL_PARAMS)
+        _control_group(sm, site, PathKind.BACKHAUL, BACKHAUL_PRIMARY, BACKHAUL_CHOICES, BACKHAUL_ADVANCED)
         rain_key = _key(sm, site.id, "rain")
         _sync(rain_key, float(site.rain_rate_mm_h))
         st.slider(
@@ -321,7 +339,6 @@ def render(sm: StateManager) -> None:
         )
 
     site = sm.site(site_id)
-    tone = STATUS_TONE[site.status.value]
     md(
         f"<div style='margin:.2rem 0 .9rem;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap'>"
         f"{status_pill(site.status)}"
