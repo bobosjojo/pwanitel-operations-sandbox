@@ -9,7 +9,7 @@ shelves installed inside each Mombasa cell site shelter:
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 class RackSection(str, enum.Enum):
@@ -26,12 +26,12 @@ SECTION_TITLES: dict[RackSection, str] = {
 
 
 class BoardFault(str, enum.Enum):
-    MMU_IF_FAULT = "MMU_IF_FAULT"          # Ericsson MINI-LINK MMU IF/modem degradation
-    NPU_SYNC_LOSS = "NPU_SYNC_LOSS"        # Ericsson MINI-LINK NPU SyncE clock unlock
-    CPRI_OPTICAL_LOS = "CPRI_OPTICAL_LOS"  # ZTE BPC/FS CPRI SFP optical loss to RRU
-    BBU_FAN_FAIL = "BBU_FAN_FAIL"          # ZTE FA fan stall -> BBU thermal rise
-    CC_GPS_UNLOCK = "CC_GPS_UNLOCK"        # ZTE CC board GPS/1588v2 holdover drift
-    SMR_RECTIFIER_FAIL = "SMR_RECTIFIER_FAIL"  # ZTE ZXDU68 SMR rectifier module fault
+    MMU_IF_FAULT = "MMU_IF_FAULT"
+    NPU_SYNC_LOSS = "NPU_SYNC_LOSS"
+    CPRI_OPTICAL_LOS = "CPRI_OPTICAL_LOS"
+    BBU_FAN_FAIL = "BBU_FAN_FAIL"
+    CC_GPS_UNLOCK = "CC_GPS_UNLOCK"
+    SMR_RECTIFIER_FAIL = "SMR_RECTIFIER_FAIL"
 
 
 @dataclass(frozen=True)
@@ -100,6 +100,7 @@ BOARD_FAULT_SPECS: dict[BoardFault, BoardFaultSpec] = {
         repair_label="Hot-swap faulty ZTE SMR rectifier module",
         repair_eta_min=12.0,
     ),
+}
 @dataclass
 class BoardUnit:
     """One plug-in hardware board or module inside a site equipment rack."""
