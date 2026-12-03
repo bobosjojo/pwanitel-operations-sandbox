@@ -103,7 +103,7 @@ def _choice(sm: StateManager, site: Site, kind: PathKind, spec: ChoiceSpec) -> N
     _sync(key, current)
     st.selectbox(
         spec.label, list(spec.choices), key=key, help=spec.help,
-        format_func=spec.labels.get,
+        
         on_change=_on_param, args=(sm, site.id, kind, spec.name, key),
     )
 def _control_group(
