@@ -1,8 +1,6 @@
 """Shared data contracts for the PwaniTel Operations Sandbox.
 
-Everything in this module is plain data: no Streamlit, no physics. The three
-departments (Field & Transmission, RAN Optimization, Central NOC) read and write
-these dataclasses through ``core.state_manager.StateManager``.
+Everything in this module is plain data: no Streamlit, no physics.
 """
 from __future__ import annotations
 
@@ -12,6 +10,8 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+
+from .hardware_boards import BoardFault, BoardUnit, default_site_boards
 
 
 class _StrEnum(str, enum.Enum):
@@ -66,6 +66,7 @@ class AlarmType(_StrEnum):
     MW_RSL_LOW = "MW_RSL_LOW"
     NODE_UNREACHABLE = "NODE_UNREACHABLE"
     CELL_KPI_DEGRADATION = "CELL_KPI_DEGRADATION"
+    BOARD_HARDWARE_FAULT = "BOARD_HARDWARE_FAULT"
 
 
 class Team(_StrEnum):
@@ -108,8 +109,6 @@ class PowerSource(_StrEnum):
 class WorkOrderStatus(_StrEnum):
     IN_PROGRESS = "IN_PROGRESS"
     COMPLETED = "COMPLETED"
-
-
 # --------------------------------------------------------------------------- #
 # Site configuration and results
 # --------------------------------------------------------------------------- #
@@ -209,6 +208,8 @@ class Site:
     base_traffic_load_pct: float = 50.0
     rain_rate_mm_h: float = 0.0
     faults: dict[FaultType, datetime] = field(default_factory=dict)
+    boards: list[BoardUnit] = field(default_factory=default_site_boards)
+    board_faults: dict[BoardFault, datetime] = field(default_factory=dict)
 
     # ---- Telemetry (contract fields, written only by the StateManager) ----
     tx_power_dbm: float | None = None
@@ -232,10 +233,8 @@ class Site:
 
     def path(self, kind: PathKind) -> RadioPathConfig:
         return self.access if kind is PathKind.ACCESS else self.backhaul
-
-
 # --------------------------------------------------------------------------- #
-# Alarms, tickets, maintenance windows
+# Alarms, tickets, maintenance windows & RAN records
 # --------------------------------------------------------------------------- #
 @dataclass
 class Alarm:
@@ -280,9 +279,6 @@ class MaintenanceWindow:
     approved: bool = True
 
 
-# --------------------------------------------------------------------------- #
-# Operations records
-# --------------------------------------------------------------------------- #
 @dataclass
 class FieldWorkOrder:
     wo_id: str
@@ -313,9 +309,6 @@ class TelemetrySample:
     fade_margin_db: float
 
 
-# --------------------------------------------------------------------------- #
-# RAN & RF Optimization records (Department 2)
-# --------------------------------------------------------------------------- #
 @dataclass
 class RanConfig:
     """3GPP Event A3 mobility and drive-test settings (Department 2)."""
@@ -348,7 +341,7 @@ class HandoverEvent:
     time_s: float
     from_cell: str
     to_cell: str
-    outcome: str      # "HO_SUCCESS" | "PING_PONG" | "HO_FAIL_LATE" | "HO_FAIL_TARGET" | "RLF_DROP"
+    outcome: str
     reason: str
 
 

@@ -1,4 +1,4 @@
-"""Turn a site's physical state into alarm conditions and a site status.
+"""Turn a site's physical and board state into alarm conditions and a site status.
 
 Pure functions: they read a ``Site`` and return ``Condition`` objects. The
 StateManager reconciles those conditions with the live alarm list (raising,
@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
+from .hardware_boards import BOARD_FAULT_SPECS, BoardFault
 from .models import AlarmType, Department, PowerSource, RanMetrics, Severity, Site, SiteStatus
 from .thresholds import (
     BATTERY_LOW_V,
@@ -39,11 +40,7 @@ class Condition:
 
 
 def classify_high(value: float, tiers: Sequence[Tier], prev: Severity | None) -> Severity | None:
-    """Severity for a value that alarms when ABOVE a threshold (tiers: worst first).
-
-    A tier raises when value > raise_at and, once raised, holds until the value
-    falls to clear_at or below.
-    """
+    """Severity for a value that alarms when ABOVE a threshold (tiers: worst first)."""
     for tier in tiers:
         if value > tier.raise_at:
             return tier.severity
@@ -65,10 +62,8 @@ def classify_low(value: float, tiers: Sequence[Tier], prev: Severity | None) -> 
 def _worst(*severities: Severity | None) -> Severity | None:
     found = [s for s in severities if s is not None]
     return max(found, key=lambda s: s.rank) if found else None
-
-
 def evaluate_site(site: Site, prev: Mapping[AlarmType, Severity]) -> list[Condition]:
-    """All physical-layer alarm conditions currently true for ``site``."""
+    """All physical-layer and rack-board alarm conditions currently true for ``site``."""
     out: list[Condition] = []
     power = site.power
     powered = power.source is not PowerSource.NONE
@@ -87,6 +82,23 @@ def evaluate_site(site: Site, prev: Mapping[AlarmType, Severity]) -> list[Condit
             f"Battery at {site.battery_voltage:.1f} V (alarm below {BATTERY_LOW_V:.0f} V), "
             f"about {power.battery_soc_pct:.0f}% charge left. "
             f"Low-voltage disconnect opens at {BATTERY_LVD_V:.0f} V.",
+        ))
+
+    # ---- Co-located Rack & Board Hardware Faults ---------------------------
+    if powered and site.board_faults:
+        fault_labels = []
+        led_notes = []
+        for bf in site.board_faults:
+            spec = BOARD_FAULT_SPECS[bf]
+            fault_labels.append(spec.label)
+            board = next((b for b in site.boards if b.code == spec.target_board), None)
+            if board is not None:
+                led_notes.append(f"{board.code} [{board.led_pattern}]")
+        out.append(Condition(
+            AlarmType.BOARD_HARDWARE_FAULT,
+            Severity.MAJOR,
+            f"Rack Hardware Fault ({', '.join(fault_labels)})",
+            f"Active board fault(s) on {site.id}. Faceplate LEDs: {'; '.join(led_notes)}.",
         ))
 
     # ---- Access radio chain -------------------------------------------------
@@ -169,7 +181,12 @@ def is_service_affecting(condition: Condition) -> bool:
     kind = condition.alarm_type
     if kind in (AlarmType.NODE_UNREACHABLE, AlarmType.LOW_RSL, AlarmType.BATTERY_LOW):
         return True
-    if kind in (AlarmType.VSWR_HIGH, AlarmType.MW_RSL_LOW, AlarmType.CELL_KPI_DEGRADATION):
+    if kind in (
+        AlarmType.VSWR_HIGH,
+        AlarmType.MW_RSL_LOW,
+        AlarmType.CELL_KPI_DEGRADATION,
+        AlarmType.BOARD_HARDWARE_FAULT,
+    ):
         return condition.severity.rank >= Severity.MAJOR.rank
     return False
 

@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 from .models import (
     Alarm,
-    AlarmStatus,
     AlarmType,
     NetworkState,
     Team,
@@ -24,6 +23,7 @@ EXPECTED_TEAM_BY_ALARM: dict[AlarmType, Team] = {
     AlarmType.BATTERY_LOW: Team.FIELD_MAINTENANCE,
     AlarmType.MW_RSL_LOW: Team.FIELD_MAINTENANCE,
     AlarmType.NODE_UNREACHABLE: Team.FIELD_MAINTENANCE,
+    AlarmType.BOARD_HARDWARE_FAULT: Team.FIELD_MAINTENANCE,
     AlarmType.CELL_KPI_DEGRADATION: Team.BACK_OFFICE_RF,
 }
 
@@ -55,7 +55,9 @@ def build_rca_summary(state: NetworkState, ticket: TroubleTicket) -> str:
         root_cause = "Service interruption resolved and verified."
     else:
         alarm_line = f"{alarm.alarm_id} — {alarm.title} [{alarm.severity.value}]"
-        if alarm.alarm_type is AlarmType.VSWR_HIGH:
+        if alarm.alarm_type is AlarmType.BOARD_HARDWARE_FAULT:
+            root_cause = "Co-located rack hardware board/SFP/fan/rectifier fault diagnosed via faceplate LED blink codes and replaced on site."
+        elif alarm.alarm_type is AlarmType.VSWR_HIGH:
             root_cause = "RF feeder/jumper impedance mismatch (water ingress or loose connector) degraded VSWR and radiated EIRP."
         elif alarm.alarm_type in (AlarmType.MAINS_FAIL, AlarmType.BATTERY_LOW):
             root_cause = "Commercial KPLC grid outage depleted DC rectifier supply; site sustained/restored via backup diesel generator."
@@ -70,7 +72,7 @@ def build_rca_summary(state: NetworkState, ticket: TroubleTicket) -> str:
 
     created_str = ticket.created_at.strftime("%Y-%m-%d %H:%M:%S EAT") if ticket.created_at else "N/A"
     closed_str = state.sim_time.strftime("%Y-%m-%d %H:%M:%S EAT")
-    notes = ticket.diagnostic_notes.strip() or "Standard L1 ENM triage and CLI verification completed."
+    notes = ticket.diagnostic_notes.strip() or "Standard L1 ENM/NetNumen triage and CLI verification completed."
 
     return (
         f"PWANITEL NOC — POST-INCIDENT ROOT CAUSE ANALYSIS (RCA)\n"
@@ -83,7 +85,7 @@ def build_rca_summary(state: NetworkState, ticket: TroubleTicket) -> str:
         f"Closed At      : {closed_str}\n\n"
         f"1. L1 Diagnostic Notes:\n   {notes}\n\n"
         f"2. Identified Root Cause:\n   {root_cause}\n\n"
-        f"3. Verification & Closure:\n   Alarm cleared in ENM, site telemetry nominal, SLA closed."
+        f"3. Verification & Closure:\n   Alarm cleared in ENM, all rack board LEDs nominal, SLA closed."
     )
 
 
@@ -92,19 +94,12 @@ def compute_noc_scorecard(state: NetworkState) -> NocScorecard:
     alarms_by_id = {a.alarm_id: a for a in state.alarms}
     tickets = state.tickets
 
-    # 1. SLA Compliance across all alarms (acked before sla_deadline or still within deadline)
     if not state.alarms:
         sla_pct = 100.0
     else:
-        met = 0
-        for a in state.alarms:
-            if a.acknowledged:
-                met += 1
-            elif state.sim_time <= a.sla_deadline:
-                met += 1
+        met = sum(1 for a in state.alarms if a.acknowledged or state.sim_time <= a.sla_deadline)
         sla_pct = 100.0 * met / len(state.alarms)
 
-    # 2. Routing accuracy & false tickets during approved Maintenance Windows
     if not tickets:
         routing_pct = 100.0
         false_tickets = 0
@@ -122,19 +117,14 @@ def compute_noc_scorecard(state: NetworkState) -> NocScorecard:
                 correct_routes += 1
         routing_pct = 100.0 * correct_routes / len(tickets)
 
-    # 3. Mean Time To Repair (MTTR in simulated minutes) for closed tickets
     closed = [
         tt for tt in tickets
         if tt.status is TicketStatus.CLOSED and tt.created_at is not None and tt.closed_at is not None
     ]
-    if closed:
-        total_min = sum(
-            max(0.0, (tt.closed_at - tt.created_at).total_seconds() / 60.0)
-            for tt in closed
-        )
-        mttr_min: float | None = total_min / len(closed)
-    else:
-        mttr_min = None
+    mttr_min = (
+        sum(max(0.0, (tt.closed_at - tt.created_at).total_seconds() / 60.0) for tt in closed) / len(closed)
+        if closed else None
+    )
 
     return NocScorecard(
         mttr_minutes=mttr_min,

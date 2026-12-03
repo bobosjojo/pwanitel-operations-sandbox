@@ -5,18 +5,18 @@ No Streamlit imports here: every rule can be unit-tested headless.
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Callable
 
 from . import power_model
 from .alarm_rules import Condition, derive_status, evaluate_ran_kpi, evaluate_site
 from .faults import FAULT_PROFILES, FIELD_ACTIONS, FieldActionSpec, fault_effects
+from .hardware_boards import BOARD_FAULT_SPECS, BoardFault, evaluate_site_boards
 from .link_budget import compute_path
 from .models import (
     Alarm,
     AlarmStatus,
-    AlarmType,
     Event,
     FaultType,
     FieldAction,
@@ -203,6 +203,7 @@ class StateManager:
             raise ValueError(f"rain rate must be within {spec.minimum} to {spec.maximum} mm/h")
         self.site(site_id).rain_rate_mm_h = value
         self._refresh()
+
     def set_ran_param(self, name: str, value: float) -> None:
         cfg = self.state.ran_config
         if name == "hysteresis_db":
@@ -232,7 +233,6 @@ class StateManager:
     def add_maintenance_window(self, window: MaintenanceWindow) -> None:
         self.state.maintenance_windows.append(window)
         self._refresh()
-
     def inject_fault(self, site_id: str, fault: FaultType, *, source: str = "sandbox") -> bool:
         site = self.site(site_id)
         if fault in site.faults:
@@ -250,11 +250,33 @@ class StateManager:
         self._refresh()
         return True
 
+    def inject_board_fault(self, site_id: str, fault: BoardFault, *, source: str = "sandbox") -> bool:
+        site = self.site(site_id)
+        if fault in site.board_faults:
+            return False
+        site.board_faults[fault] = self.state.sim_time
+        self._log("BOARD_FAULT_INJECTED", site_id, f"{BOARD_FAULT_SPECS[fault].label} injected ({source})")
+        self._refresh()
+        return True
+
+    def clear_board_fault(self, site_id: str, fault: BoardFault, *, reason: str = "board repaired") -> bool:
+        site = self.site(site_id)
+        if fault not in site.board_faults:
+            return False
+        site.board_faults.pop(fault, None)
+        self._log("BOARD_FAULT_CLEARED", site_id, f"{BOARD_FAULT_SPECS[fault].label}: {reason}")
+        self._refresh()
+        return True
+
     def clear_all_faults(self) -> int:
         cleared = 0
         for site in self.state.sites.values():
             for fault in list(site.faults):
                 self._remove_fault(site, fault, "cleared by instructor")
+                cleared += 1
+            for bfault in list(site.board_faults):
+                site.board_faults.pop(bfault, None)
+                self._log("BOARD_FAULT_CLEARED", site.id, f"{BOARD_FAULT_SPECS[bfault].label}: cleared by instructor")
                 cleared += 1
         if cleared:
             self._refresh()
@@ -376,8 +398,9 @@ class StateManager:
             for message in power_model.step(site.power, site.grid_ok, dt_s):
                 self._log("POWER", site.id, message)
     def _recompute_all(self) -> None:
+        dcr_penalties: dict[str, float] = {}
         for site in self.state.sites.values():
-            self._recompute_site_physics(site)
+            dcr_penalties[site.id] = self._recompute_site_physics(site)
             old_status = site.status
             previous = {
                 a.alarm_type: a.severity
@@ -393,6 +416,9 @@ class StateManager:
         self._recompute_loads()
 
         trace, events, metrics = simulate_drive_test(self.state.sites, self.state.ran_config)
+        total_board_dcr = sum(dcr_penalties.values())
+        if metrics is not None and total_board_dcr > 0.0:
+            metrics = replace(metrics, dcr_pct=min(100.0, metrics.dcr_pct + total_board_dcr))
         self.state.ran_trace = trace
         self.state.ran_events = events
         self.state.ran_metrics = metrics
@@ -409,31 +435,47 @@ class StateManager:
             site.status = derive_status(all_conditions)
         self._trim()
 
-    def _recompute_site_physics(self, site: Site) -> None:
+    def _recompute_site_physics(self, site: Site) -> float:
         old_source = site.power.source
         power = site.power
         power.source = power_model.resolve_source(power, site.grid_ok)
         powered = power.source is not PowerSource.NONE
         site.radio_on = powered
 
-        site.access_result = compute_path(
-            site.access, site.rain_rate_mm_h, fault_effects(site.faults, PathKind.ACCESS), powered
+        bus_v = power_model.bus_voltage(power)
+        prev_fade = (site.backhaul_result.fade_depth_db or 0.0) if site.backhaul_result else 0.0
+        hw_impact = evaluate_site_boards(
+            site.boards,
+            set(site.board_faults),
+            powered=powered,
+            grid_ok=site.grid_ok,
+            bus_voltage=bus_v,
+            bh_fade_depth_db=prev_fade,
+            cell_load_pct=site.cell_load_pct,
         )
-        site.backhaul_result = compute_path(
-            site.backhaul, site.rain_rate_mm_h, fault_effects(site.faults, PathKind.BACKHAUL), powered
-        )
+
+        acc_eff = fault_effects(site.faults, PathKind.ACCESS)
+        if hw_impact.extra_access_loss_db > 0.0:
+            acc_eff = replace(acc_eff, extra_loss_db=acc_eff.extra_loss_db + hw_impact.extra_access_loss_db)
+
+        bh_eff = fault_effects(site.faults, PathKind.BACKHAUL)
+        if hw_impact.extra_bh_loss_db > 0.0:
+            bh_eff = replace(bh_eff, extra_loss_db=bh_eff.extra_loss_db + hw_impact.extra_bh_loss_db)
+
+        site.access_result = compute_path(site.access, site.rain_rate_mm_h, acc_eff, powered)
+        site.backhaul_result = compute_path(site.backhaul, site.rain_rate_mm_h, bh_eff, powered)
 
         access = site.access_result
         site.tx_power_dbm = None if access.tx_disabled else site.access.tx_power_dbm
         site.cable_loss_db = access.feeder_loss_db
         site.vswr = access.vswr if powered else None
         site.rsl_dbm = access.rsl_dbm
-        site.battery_voltage = power_model.bus_voltage(power)
+        site.battery_voltage = bus_v
         site.has_active_mw = self._in_maintenance_window(site.id)
 
         if power.source is not old_source:
             self._log("POWER", site.id, f"Power source changed: {old_source.value} to {power.source.value}")
-
+        return hw_impact.ran_dcr_penalty_pct
     def _recompute_loads(self) -> None:
         sites = self.state.sites
         absorbed = {sid: 0.0 for sid in sites}
@@ -480,6 +522,7 @@ class StateManager:
                 alarm.status = AlarmStatus.CLEARED
                 alarm.cleared_at = now
                 self._log("ALARM_CLEARED", site.id, f"{alarm.alarm_id} cleared: {alarm.title}")
+
     def _raise_alarm(self, site: Site, condition: Condition) -> None:
         st = self.state
         st.seq["alarm"] += 1
@@ -500,10 +543,7 @@ class StateManager:
             during_mw=site.has_active_mw,
         )
         st.alarms.append(alarm)
-        self._log(
-            "ALARM_RAISED", site.id,
-            f"{alarm.alarm_id} {condition.severity.value}: {condition.title}",
-        )
+        self._log("ALARM_RAISED", site.id, f"{alarm.alarm_id} {condition.severity.value}: {condition.title}")
 
     def _regrade_alarm(self, alarm: Alarm, severity: Severity) -> None:
         old = alarm.severity
@@ -511,13 +551,8 @@ class StateManager:
         if alarm.peak_severity is None or severity.rank > alarm.peak_severity.rank:
             alarm.peak_severity = severity
         if severity.rank > old.rank and not alarm.acknowledged:
-            alarm.sla_deadline = min(
-                alarm.sla_deadline, self.state.sim_time + RESPONSE_SLA[severity]
-            )
-        self._log(
-            "ALARM_REGRADED", alarm.site_id,
-            f"{alarm.alarm_id} {old.value} to {severity.value}: {alarm.title}",
-        )
+            alarm.sla_deadline = min(alarm.sla_deadline, self.state.sim_time + RESPONSE_SLA[severity])
+        self._log("ALARM_REGRADED", alarm.site_id, f"{alarm.alarm_id} {old.value} to {severity.value}: {alarm.title}")
 
     def _account_availability(self, dt_s: float) -> None:
         st = self.state
@@ -530,11 +565,7 @@ class StateManager:
         st = self.state
         for site in st.sites.values():
             history = st.history.setdefault(site.id, [])
-            if (
-                history
-                and not force
-                and (st.sim_time - history[-1].t).total_seconds() < HISTORY_INTERVAL_S
-            ):
+            if history and not force and (st.sim_time - history[-1].t).total_seconds() < HISTORY_INTERVAL_S:
                 continue
             backhaul = site.backhaul_result
             sample = TelemetrySample(
@@ -579,12 +610,7 @@ class StateManager:
             self._log("ALARM_ACK", alarm.site_id, f"{alarm.alarm_id} acknowledged by NOC L1")
         return alarm
 
-    def create_trouble_ticket(
-        self,
-        alarm_id: str,
-        assigned_team: Team,
-        diagnostic_notes: str = "",
-    ) -> TroubleTicket:
+    def create_trouble_ticket(self, alarm_id: str, assigned_team: Team, diagnostic_notes: str = "") -> TroubleTicket:
         alarm = next((a for a in self.state.alarms if a.alarm_id == alarm_id), None)
         if alarm is None:
             raise KeyError(f"Unknown alarm '{alarm_id}'")
@@ -611,11 +637,7 @@ class StateManager:
             resolve_deadline=resolve_deadline(now, alarm.severity),
         )
         st.tickets.append(tt)
-        self._log(
-            "TICKET_CREATED",
-            alarm.site_id,
-            f"{tt.tt_id} raised for {alarm.alarm_id} -> routed to {assigned_team.value}",
-        )
+        self._log("TICKET_CREATED", alarm.site_id, f"{tt.tt_id} raised for {alarm.alarm_id} -> routed to {assigned_team.value}")
         return tt
 
     def close_trouble_ticket(self, tt_id: str, rca_override: str | None = None) -> TroubleTicket:
@@ -626,17 +648,10 @@ class StateManager:
             return tt
         alarm = next((a for a in self.state.alarms if a.alarm_id == tt.alarm_id), None)
         if alarm is not None and alarm.status is AlarmStatus.ACTIVE:
-            raise SandboxError(
-                f"Cannot close {tt.tt_id} while {alarm.alarm_id} is still ACTIVE. "
-                "Verify service restoration first."
-            )
+            raise SandboxError(f"Cannot close {tt.tt_id} while {alarm.alarm_id} is still ACTIVE. Verify service restoration first.")
         tt.status = TicketStatus.CLOSED
         tt.closed_at = self.state.sim_time
-        tt.rca_summary = (
-            rca_override.strip()
-            if rca_override and rca_override.strip()
-            else build_rca_summary(self.state, tt)
-        )
+        tt.rca_summary = rca_override.strip() if rca_override and rca_override.strip() else build_rca_summary(self.state, tt)
         self._log("TICKET_CLOSED", tt.site_id, f"{tt.tt_id} verified restored and closed with RCA")
         return tt
 

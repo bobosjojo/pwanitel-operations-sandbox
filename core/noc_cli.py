@@ -1,12 +1,12 @@
 """Simulated NOC Diagnostic CLI Terminal (Department 3).
 
-Pure functions: parses operator commands (`ping`, `traceroute`, `get_alarm_log`,
-`check_power_status`, `help`) and generates realistic network telemetry output
-from ``NetworkState``.
+Supports Ericsson ENM, MINI-LINK, ZTE NetNumen BBU, and ZXDU68 power commands:
+`ping`, `traceroute`, `get_alarm_log`, `check_power_status`, `show_rack`, `show_leds`.
 """
 from __future__ import annotations
 
-from .models import AlarmStatus, NetworkState, PathKind, PowerSource, Site, SiteStatus
+from .hardware_boards import SECTION_TITLES, RackSection
+from .models import NetworkState, PowerSource, Site
 
 
 def _find_site(state: NetworkState, token: str) -> Site | None:
@@ -19,7 +19,7 @@ def _find_site(state: NetworkState, token: str) -> Site | None:
 
 def _is_reachable(site: Site) -> tuple[bool, str]:
     if site.power.source is PowerSource.NONE:
-        return False, "Site DC power disconnected (LVD open at 42 V)"
+        return False, "Site DC power disconnected (BLVD open at 42 V)"
     bh = site.backhaul_result
     if bh is not None and bh.fade_margin_db is not None and bh.fade_margin_db < 0.0:
         return False, "Microwave backhaul LOS to MSA-HUB (fade margin < 0 dB)"
@@ -35,11 +35,13 @@ def run_cli_command(state: NetworkState, raw_cmd: str) -> str:
 
     if cmd in ("help", "?"):
         return (
-            "PwaniTel ENM Diagnostic Shell — Available Commands:\n"
+            "PwaniTel ENM / ZTE NetNumen Diagnostic Shell — Available Commands:\n"
             "  ping <site_ip | site_id>          Test ICMP reachability to eNodeB/gNodeB\n"
             "  traceroute <site_ip | site_id>    Trace IP backhaul hops via MSA-HUB\n"
             "  get_alarm_log <site_id>           Fetch active & recent alarms on node\n"
-            "  check_power_status <site_id>      Query -48 V DC rectifier, battery & genset\n"
+            "  check_power_status <site_id>      Query ZTE ZXDU68 -48 V DC & battery\n"
+            "  show_rack <site_id>               Inspect MINI-LINK, ZTE BBU & ZXDU68 boards\n"
+            "  show_leds <site_id>               Read faceplate LED flash rates & meanings\n"
             "  show_sites                        List managed Mombasa site IDs and IPs"
         )
 
@@ -92,7 +94,7 @@ def run_cli_command(state: NetworkState, raw_cmd: str) -> str:
         if not reachable:
             lines.append(f"  3  * * *  [Hop 3 unreachable: {fail_reason}]")
         else:
-            lines.append(f"  3  {site.ip_address} ({site.id}-BBU)   6.3 ms   6.1 ms   6.4 ms")
+            lines.append(f"  3  {site.ip_address} ({site.id}-BBU-CC)   6.3 ms   6.1 ms   6.4 ms")
         return "\n".join(lines)
 
     if cmd == "get_alarm_log":
@@ -117,13 +119,24 @@ def run_cli_command(state: NetworkState, raw_cmd: str) -> str:
             else ("NOT INSTALLED" if not p.generator_present else "STANDBY / STOPPED")
         )
         return (
-            f"=== {site.id} ({site.name}) DC Power Plant Telemetry ===\n"
+            f"=== {site.id} ({site.name}) ZTE ZXDU68 -48V DC Plant ===\n"
             f"  Active Source   : {p.source.value}\n"
             f"  KPLC Grid Mains : {grid_str}\n"
-            f"  DC Bus Voltage  : {site.battery_voltage:.2f} V (Low alarm < 44.0 V, LVD = 42.0 V)\n"
+            f"  DC Bus Voltage  : {site.battery_voltage:.2f} V (Low alarm < 44.0 V, BLVD = 42.0 V)\n"
             f"  Battery SoC     : {p.battery_soc_pct:.1f}% ({p.battery_capacity_ah:.0f} Ah bank)\n"
             f"  Backup Genset   : {gen_str} (Fuel: {p.generator_fuel_pct:.0f}%)\n"
             f"  Site Load       : {p.load_w:.0f} W"
         )
+
+    if cmd in ("show_rack", "show_leds"):
+        lines = [f"=== {site.id} ({site.name}) Co-Located Equipment Rack ==="]
+        for sec in (RackSection.MICROWAVE_IDU, RackSection.ZTE_BBU, RackSection.ZTE_POWER):
+            lines.append(f"\n[{SECTION_TITLES[sec]}]")
+            for b in [x for x in site.boards if x.section is sec]:
+                if cmd == "show_leds":
+                    lines.append(f"  {b.slot:<10} {b.code:<4} [{b.status:<8}] {b.led_pattern} -> {b.led_meaning}")
+                else:
+                    lines.append(f"  {b.slot:<10} {b.code:<4} [{b.status:<8}] {b.temp_c:4.1f}°C | {b.metric_value} | {b.led_pattern}")
+        return "\n".join(lines)
 
     return f"Unknown command '{cmd}'. Type 'help' to see supported NOC diagnostic commands."
