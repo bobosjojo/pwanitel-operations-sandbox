@@ -92,7 +92,7 @@ def _slider(sm: StateManager, site: Site, kind: PathKind, spec: ParamSpec) -> No
     _sync(key, float(current))
     label = f"{spec.label} ({spec.unit})" if spec.unit else spec.label
     st.slider(
-        label, spec.minimum, spec.maximum, step=spec.step, key=key, format=spec.format,
+        label, spec.minimum, spec.maximum, step=spec.step, key=key,
         help=spec.help, on_change=_on_param, args=(sm, site.id, kind, spec.name, key),
     )
 
@@ -170,7 +170,7 @@ def _controls(sm: StateManager, site: Site) -> None:
         st.slider(
             f"{RAIN_PARAM.label} ({RAIN_PARAM.unit})",
             RAIN_PARAM.minimum, RAIN_PARAM.maximum, step=RAIN_PARAM.step,
-            key=rain_key, format=RAIN_PARAM.format, help=RAIN_PARAM.help,
+            key=rain_key, help=RAIN_PARAM.help,
             on_change=_on_rain, args=(sm, site.id, rain_key),
         )
         note("Tropical coastal rain applies across the hop (ITU-R P.838).")
