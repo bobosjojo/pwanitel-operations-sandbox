@@ -32,7 +32,7 @@ from ui.components import (
     note,
     panel_title,
     render_alarm_table,
-    render_event_log,
+    render_events,
     status_pill,
     tile_html,
 )
@@ -287,7 +287,7 @@ def _visuals(sm: StateManager, site: Site) -> None:
     with topo_tab:
         plotly_chart(charts.topology_figure(sm.state.sites, site.id), key=f"topo-{site.id}")
         panel_title("Recent events")
-        render_event_log(sm.recent_events(12))
+        render_events(sm.recent_events(12))
 
 
 # --------------------------------------------------------------------------- #
