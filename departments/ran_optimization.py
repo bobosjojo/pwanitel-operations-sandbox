@@ -188,7 +188,7 @@ def _cascade_table(sm: StateManager) -> None:
         if site.status.value == "DOWN":
             detail = "Site DOWN — traffic spilled to neighbors"
         elif extra > 0.05:
-            detail = f"Absorbing +{extra:.0f}% load from downed neighbor"
+            detail = f"absorbing {extra:.0f} points from neighbours"
         else:
             detail = "Normal baseline traffic"
         congested = site.offered_load_pct > 100.0
